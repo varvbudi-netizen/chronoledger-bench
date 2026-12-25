@@ -1,0 +1,31 @@
+# Python caches & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local benchmark runs, workspaces, private plugins, and exported reports
+results/
+local_plugins/
+*.jsonl
+*.html
+*.csv
+tmp/
+.tmp/
+
+# Secrets & local environment
+.env
+.env.*
+*.key
+*.pem
+*auth.json
+rates.local.json
+
+# OS / IDE clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
