@@ -12,6 +12,7 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import sys
 import time
 import uuid
 from typing import Any, Callable
@@ -187,8 +188,8 @@ def run_harness(
     prompt = build_agent_prompt(level_id)
     extras = list(extra_args or ())
 
-    # Dispatch to local plugin harness if registered.
-    plugin_harnesses, _, _ = load_local_plugins()
+    # An explicit custom command needs no local adapter.
+    plugin_harnesses = {} if harness == "custom" and custom_cmd else load_local_plugins()[0]
     if harness in plugin_harnesses:
         return plugin_harnesses[harness](
             harness=harness,
@@ -257,6 +258,9 @@ def run_harness(
         use_shell = True
         state_dir.mkdir(parents=True, exist_ok=True)
         receipt_path = log_dir / "custom_receipt.jsonl"
+        # An unquoted interpreter path under Program Files is split by cmd.exe.
+        if os.name == "nt" and custom_cmd.startswith(sys.executable + " "):
+            custom_cmd = subprocess.list2cmdline([sys.executable]) + custom_cmd[len(sys.executable):]
         cmd = custom_cmd.format(
             workspace=str(ws),
             task_file=str(ws / "TASK.md"),

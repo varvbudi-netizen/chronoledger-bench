@@ -741,6 +741,9 @@ def build_run_record(
         "usage_evidence": pr.get("usage_evidence") or "none",
         "notes": notes,
     }
+    for key in ("manifest_version", "manifest_sha256"):
+        if key in grade_report:
+            raw_record[key] = grade_report[key]
     return sanitize_value(raw_record)
 
 
