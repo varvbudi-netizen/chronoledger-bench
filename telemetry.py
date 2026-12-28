@@ -179,14 +179,14 @@ def resolve_rate(model: str | None, rate_card: dict[str, dict[str, float]] | Non
     return None
 
 
-def compute_cost_usd(
+def _cost_decimal(
     input_tokens: int,
     cached_tokens: int,
     output_tokens: int,
     rate: dict[str, float] | None,
     *,
     cache_write_tokens: int = 0,
-) -> float | None:
+) -> Decimal | None:
     if rate is None:
         return None
     if input_tokens < 0 or cached_tokens < 0 or cache_write_tokens < 0 or output_tokens < 0:
@@ -199,7 +199,58 @@ def compute_cost_usd(
     cwr = Decimal(str(rate["cache_write"])) if rate.get("cache_write") is not None else ir
     out = Decimal(str(rate["output"]))
     usd = (Decimal(uncached) * ir + Decimal(cached) * cr + Decimal(c_write) * cwr + Decimal(output_tokens) * out) / MILLION
-    return float(round(usd, 6))
+    return usd
+
+
+def compute_cost_usd(
+    input_tokens: int, cached_tokens: int, output_tokens: int,
+    rate: dict[str, float] | None, *, cache_write_tokens: int = 0,
+) -> float | None:
+    usd = _cost_decimal(input_tokens, cached_tokens, output_tokens, rate, cache_write_tokens=cache_write_tokens)
+    return float(round(usd, 6)) if usd is not None else None
+
+
+def request_cost_usd(row: dict, rates: dict) -> Decimal | None:
+    model = row.get("actual_model") or row.get("model")
+    inp, cached, out = (row.get(k) for k in ("input_tokens", "cached_input_tokens", "output_tokens"))
+    if (not all(type(n) is int and n >= 0 for n in (inp, cached, out))
+            or cached > inp or not row.get("usage_complete", True)):
+        return None
+    return _cost_decimal(inp, cached, out, rates.get(model))
+
+
+def summarize_requests(rows: list[dict], rates: dict) -> dict:
+    """Price each physical attempt, including failed calls with reported usage."""
+    def empty():
+        return dict(requests=0, input_tokens=0, cached_input_tokens=0, output_tokens=0,
+                    reasoning_tokens=0, known_usd=Decimal(0), unpriced_requests=0)
+
+    total = empty()
+    by_model = defaultdict(empty)
+    unknown = set()
+    for row in rows:
+        model = row.get("actual_model") or row.get("model") or "unknown"
+        if model not in rates:
+            unknown.add(model)
+        inp, cached = row.get("input_tokens"), row.get("cached_input_tokens")
+        usd = request_cost_usd(row, rates)
+        for block in (total, by_model[model]):
+            block["requests"] += 1
+            for key in ("input_tokens", "output_tokens", "reasoning_tokens"):
+                count = row.get(key)
+                if type(count) is int and count >= 0:
+                    block[key] += count
+            if type(cached) is int and type(inp) is int and 0 <= cached <= inp:
+                block["cached_input_tokens"] += cached
+            if usd is None:
+                block["unpriced_requests"] += 1
+            else:
+                block["known_usd"] += usd
+    for block in [total, *by_model.values()]:
+        block["billing_complete"] = block["unpriced_requests"] == 0
+        block["usd"] = block["known_usd"] if block["billing_complete"] else None
+    return {**total, "by_model": dict(by_model), "unknown_models": sorted(unknown)}
+
 
 
 def _norm_usage_block(raw: dict[str, Any] | None, model: str | None, rate_card: dict[str, dict[str, float]] | None) -> dict[str, Any]:
@@ -225,7 +276,7 @@ def _norm_usage_block(raw: dict[str, Any] | None, model: str | None, rate_card: 
     jobs = int(r.get("jobs") or 0)
     hit_pct = round((100.0 * cached / inp), 2) if inp > 0 else 0.0
     usd = r.get("usd")
-    if usd is None:
+    if usd is None and "by_model" not in r and r.get("billing_complete", True):
         usd = compute_cost_usd(inp, cached, out, resolve_rate(model, rate_card), cache_write_tokens=c_write)
     return {
         "turns": turns,
@@ -238,7 +289,15 @@ def _norm_usage_block(raw: dict[str, Any] | None, model: str | None, rate_card: 
         "output_tokens": out,
         "reasoning_tokens": reas,
         "cache_hit_pct": hit_pct,
-        "usd": round(float(usd), 6) if usd is not None else None,
+        "usd": float(usd) if usd is not None and r.get("billing_complete", True) else None,
+        "billing_complete": r.get("billing_complete", usd is not None or not (inp or out or reqs)),
+        "unknown_models": r.get("unknown_models", []),
+        "unpriced_requests": r.get("unpriced_requests", 0),
+        **({"known_usd": float(r["known_usd"])} if "known_usd" in r else {}),
+        "by_model": {
+            name: {k: float(v) if isinstance(v, Decimal) else v for k, v in counts.items()}
+            for name, counts in r.get("by_model", {}).items()
+        },
     }
 
 
@@ -617,12 +676,19 @@ def build_run_record(
 
     p_usd = p_block["usd"]
     w_usd = w_block["usd"]
-    if p_usd is not None and w_usd is not None:
-        tot_usd: float | None = round(p_usd + w_usd, 6)
+    billing_complete = p_block["billing_complete"] and w_block["billing_complete"]
+    unknown_models = sorted(set(p_block["unknown_models"] + w_block["unknown_models"]))
+    if not billing_complete:
+        tot_usd = None
+    elif p_usd is not None and w_usd is not None:
+        exact_parent = (pr.get("parent_raw") or {}).get("usd")
+        exact_worker = (pr.get("worker_raw") or {}).get("usd")
+        tot_usd = float(Decimal(str(p_usd if exact_parent is None else exact_parent))
+                        + Decimal(str(w_usd if exact_worker is None else exact_worker)))
     elif p_usd is not None and w_block["input_tokens"] == 0 and w_block["output_tokens"] == 0:
-        tot_usd = round(p_usd, 6)
+        tot_usd = p_usd
     elif w_usd is not None and p_block["input_tokens"] == 0 and p_block["output_tokens"] == 0:
-        tot_usd = round(w_usd, 6)
+        tot_usd = w_usd
     else:
         tot_usd = None
 
@@ -652,7 +718,12 @@ def build_run_record(
         "grade_seconds": float(grade_report.get("seconds") or 0.0),
         "parent": p_block,
         "worker": w_block,
+        "billing_complete": billing_complete,
+        "unknown_models": unknown_models,
         "total": {
+            "billing_complete": billing_complete,
+            "unknown_models": unknown_models,
+            "unpriced_requests": p_block["unpriced_requests"] + w_block["unpriced_requests"],
             "requests": tot_reqs,
             "input_tokens": tot_inp,
             "cached_tokens": tot_cached,
