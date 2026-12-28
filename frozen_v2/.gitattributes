@@ -1,0 +1,2 @@
+*.py text eol=lf
+MANIFEST.sha256 text eol=lf
