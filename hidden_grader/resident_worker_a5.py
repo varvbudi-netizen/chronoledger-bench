@@ -32,6 +32,10 @@ class RemoteVolume:
         self.bridge = bridge
         self.partition = partition
 
+    def bank_submit(self, action=lambda: None):
+        # Bank I/O gates live on the parent's TrustedBankRail submit handler.
+        return action()
+
     def __getattr__(self, method):
         if method.startswith("_"):
             raise AttributeError(method)

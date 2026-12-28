@@ -10,10 +10,16 @@ def verify_frozen(root):
     root = Path(root).resolve()
     manifest = root / "MANIFEST.sha256"
     listed = set()
+    body_lines = []
     for line in manifest.read_text(encoding="utf-8-sig").splitlines():
         if not line.strip() or line.startswith("#"):
             continue
         digest, name = line.split(maxsplit=1)
+        if digest == "ROOT_SHA256":
+            expected_root = sha256("".join(body_lines).encode("utf-8")).hexdigest()
+            require(name.strip().lower() == expected_root, "frozen ROOT_SHA256 mismatch")
+            continue
+        body_lines.append(line + "\n")
         path = root / name.lstrip("*")
         require(path.resolve().is_relative_to(root) and path not in listed and not path.is_symlink()
                 and sha256(path.read_bytes()).hexdigest() == digest.lower(),
