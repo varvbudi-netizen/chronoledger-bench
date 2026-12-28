@@ -16,7 +16,8 @@ from .types import (
     VaultGroup,
     WalCorruptionError,
 )
-from .vfs import FaultyVFS
+from .vfs import FaultyVFS, GateHandle, PartitionedVFS
+from .runtime import PartitionRuntime
 
 __all__ = [
     "Account",
@@ -25,6 +26,9 @@ __all__ = [
     "ChronoNode",
     "CommitResult",
     "FaultyVFS",
+    "GateHandle",
+    "PartitionedVFS",
+    "PartitionRuntime",
     "FencingError",
     "FxRate",
     "Hold",
